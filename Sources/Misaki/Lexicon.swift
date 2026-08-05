@@ -268,7 +268,14 @@ public final class Lexicon {
             return getNNP(word)
         }
         if word == "a" || word == "A" {
-            return (tag == "DT" ? "ɐ" : "ˈA", 4)
+            // Reduced article whenever a word FOLLOWS, not only on a confident DT
+            // tag. The Python original leans on spaCy, which reliably tags the
+            // article; Apple's NLTagger mis-tags fragment-leading "a" as NN (and
+            // can return no tag at all on-device), which made every article come
+            // out as the letter name "ay". futureVowel is non-nil exactly when a
+            // real word follows, so the citation form survives only where it
+            // belongs: "a" alone or before punctuation — reciting the letter.
+            return ((tag == "DT" || ctx.futureVowel != nil) ? "ɐ" : "ˈA", 4)
         }
         if ["am", "Am", "AM"].contains(word) {
             if (tag ?? "").hasPrefix("NN") {
@@ -765,7 +772,77 @@ public final class Lexicon {
         guard word.allSatisfy(isLexiconOrdinalCharacter) else {
             return (nil, nil)
         }
+        // Last resort: never hand back silence for a speakable word. The Python
+        // misaki falls back to espeak for out-of-lexicon words; this port had no
+        // fallback, so every invented word (froody, hoopy, Vogon — the whole
+        // Douglas Adams vocabulary) became the unk marker and was skipped by
+        // synthesis, a silent hole mid-sentence. A rough, followable guess wins.
+        if let guessed = Self.letterToSound(word) {
+            return (applyStress(guessed, token.underscore?.stress), 1)
+        }
         return (nil, nil)
+    }
+
+    /// Rough grapheme→phoneme guesser for words in NO lexicon: greedy
+    /// digraph-first mapping onto misaki's US symbol set, silent final e,
+    /// primary stress on the first vowel. Deliberately simple — rating 1, only
+    /// ever consulted when gold, silver, stems and special cases have all
+    /// failed.
+    static func letterToSound(_ raw: String) -> String? {
+        let word = raw.lowercased().replacingOccurrences(of: "'", with: "")
+        guard !word.isEmpty, word.allSatisfy({ $0.isLetter && $0.isASCII }) else { return nil }
+        var chars = Array(word)
+        if chars.count > 2, chars.last == "e", let prev = chars.dropLast().last,
+           !"aeiou".contains(prev) {
+            chars.removeLast()                        // silent final e
+        }
+        let digraphs: [(pattern: [Character], phoneme: String)] = [
+            (["i", "g", "h"], "I"), (["t", "c", "h"], "ʧ"), (["d", "g", "e"], "ʤ"),
+            (["t", "h"], "θ"), (["s", "h"], "ʃ"), (["c", "h"], "ʧ"), (["p", "h"], "f"),
+            (["w", "h"], "w"), (["c", "k"], "k"), (["n", "g"], "ŋ"), (["q", "u"], "kw"),
+            (["g", "h"], "ɡ"), (["o", "o"], "u"), (["e", "e"], "i"), (["e", "a"], "i"),
+            (["a", "i"], "A"), (["a", "y"], "A"), (["o", "a"], "O"), (["o", "u"], "W"),
+            (["o", "w"], "O"), (["o", "i"], "Y"), (["o", "y"], "Y"), (["a", "u"], "ɔ"),
+            (["a", "w"], "ɔ"), (["i", "e"], "i"), (["u", "e"], "u"),
+        ]
+        let singles: [Character: String] = [
+            "a": "æ", "e": "ɛ", "i": "ɪ", "o": "ɑ", "u": "ʌ",
+            "b": "b", "c": "k", "d": "d", "f": "f", "g": "ɡ", "h": "h",
+            "j": "ʤ", "k": "k", "l": "l", "m": "m", "n": "n", "p": "p",
+            "r": "ɹ", "s": "s", "t": "t", "v": "v", "w": "w", "x": "ks",
+            "z": "z", "q": "k",
+        ]
+        var out = ""
+        var i = 0
+        while i < chars.count {
+            var matched = false
+            for rule in digraphs where i + rule.pattern.count <= chars.count {
+                if Array(chars[i..<(i + rule.pattern.count)]) == rule.pattern {
+                    out += rule.phoneme
+                    i += rule.pattern.count
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+            let ch = chars[i]
+            if ch == "y" {
+                out += (i == chars.count - 1) ? "i" : (i == 0 ? "j" : "ɪ")
+            } else if ch == "c", i + 1 < chars.count, "eiy".contains(chars[i + 1]) {
+                out += "s"                            // soft c
+            } else if let p = singles[ch] {
+                // collapse doubled consonants (ll, ss, tt…)
+                if !(p.count == 1 && out.hasSuffix(p) && !"aeiou".contains(ch)) {
+                    out += p
+                }
+            }
+            i += 1
+        }
+        guard out.contains(where: { vowels.contains($0) }) else { return nil }
+        if let idx = out.firstIndex(where: { vowels.contains($0) }) {
+            out.insert(contentsOf: String(primaryStress), at: idx)
+        }
+        return out
     }
 
     private func goldString(for key: String) -> String? {
