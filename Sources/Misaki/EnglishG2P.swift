@@ -103,6 +103,19 @@ public final class G2P {
     }
 
     static func preprocess(_ text: String) -> PreprocessResult {
+        // Normalise apostrophe LOOKALIKES before anything sees the text. LLM
+        // output is not typographically disciplined: contractions arrive with
+        // U+02BC (ʼ, a Letter — survives tokenisation but misses every lexicon
+        // entry, so the word became the unk marker), or with ´/`/′ (not letters
+        // — the tokeniser SPLITS the word, and the orphaned "s" is letter-spelled
+        // "ɛs": "Here´s" was spoken "here es"). One mapping here fixes lookup
+        // and tokenisation in one place; ‘ ’ were already handled downstream.
+        var text = text
+        for bad in ["\u{02BC}", "\u{02BB}", "\u{00B4}", "\u{0060}", "\u{2032}", "\u{FF07}"] {
+            if text.contains(bad) {
+                text = text.replacingOccurrences(of: bad, with: "'")
+            }
+        }
         let linkRegex = try! Regex(#"\[([^\]]+)\]\(([^)]*)\)"#, as: (Substring, Substring, Substring).self)
         let trimmed = text.drop(while: \.isWhitespace)
         var result = ""

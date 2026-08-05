@@ -517,6 +517,17 @@ public final class Lexicon {
         let lowercased = word.lowercased()
         let deapostrophized = word.replacingOccurrences(of: "'", with: "")
 
+        // A capitalised contraction ("He's", "Here's") must NEVER take the
+        // proper-noun path. The lowercasing branch below is gated on the tag not
+        // being NNP — right for real names, wrong for contractions: a tagger
+        // with slimmer assets (on-device NLTagger) tags sentence-initial
+        // capitalised words as names, and the name-speller then letter-spells
+        // the fragment after the apostrophe. If the lowercase form is a known
+        // word, it IS that word, whatever the tag says.
+        if word.contains("'"), word != lowercased, isKnown(lowercased, tag: tag) {
+            return lookup(lowercased, tag: tag, stress: stress, ctx: ctx)
+        }
+
         if word.count > 1,
            !deapostrophized.isEmpty,
            deapostrophized.allSatisfy(\.isLetter),
